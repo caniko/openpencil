@@ -53,8 +53,8 @@ use futures::StreamExt;
 use op_editor_core::{EditorCommand, EditorState};
 use op_orchestrator::{
     AbortFlag, CallRequest, DesignRequest, DocSink, LlmChunk, LlmClient, LlmError, Orchestrator,
-    Progress, SkippedPreValidator, SkippedScreenshotProvider, SkippedVisionLlmClient,
-    ValidationProviders,
+    Progress, SkippedIconResolver, SkippedPreValidator, SkippedScreenshotProvider,
+    SkippedVisionLlmClient, ValidationProviders,
 };
 
 /// `LlmClient` impl for the smoke runner — `AnthropicProvider` under a
@@ -816,6 +816,7 @@ async fn main() -> std::process::ExitCode {
         pre_validator: &pre_validator,
         screenshot: &screenshot,
         vision: &vision,
+        icon_resolver: &SkippedIconResolver,
         system_prompt: String::new(),
     };
 

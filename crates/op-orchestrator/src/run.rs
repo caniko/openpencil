@@ -581,6 +581,7 @@ impl Orchestrator {
                 providers.pre_validator,
                 providers.screenshot,
                 providers.vision,
+                providers.icon_resolver,
                 &providers.system_prompt,
                 &request,
                 on_progress,

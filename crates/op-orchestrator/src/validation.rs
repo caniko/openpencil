@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::types::{
-    AbortFlag, DesignRequest, DocSink, OrchestratorError, PreValidator, Progress,
+    AbortFlag, DesignRequest, DocSink, IconResolver, OrchestratorError, PreValidator, Progress,
     ScreenshotProvider, VisionCallRequest, VisionLlmClient, VisionResponse,
 };
 use crate::validation_config::{
@@ -426,6 +426,7 @@ pub fn run_post_generation_validation(
     pre_validator: &dyn PreValidator,
     screenshot: &dyn ScreenshotProvider,
     vision: &dyn VisionLlmClient,
+    icon_resolver: &dyn IconResolver,
     system_prompt: &str,
     request: &DesignRequest,
     on_progress: &mut dyn FnMut(Progress),
@@ -565,7 +566,12 @@ pub fn run_post_generation_validation(
         }
 
         // 5k: apply fixes.
-        let apply_result = apply_validation_fixes(sink, &deduped_fixes, &response.structural_fixes);
+        let apply_result = apply_validation_fixes(
+            sink,
+            &deduped_fixes,
+            &response.structural_fixes,
+            icon_resolver,
+        );
         total_applied += apply_result.applied;
 
         // 5l: emit round-done progress.

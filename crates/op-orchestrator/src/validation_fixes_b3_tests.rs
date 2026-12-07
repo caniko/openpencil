@@ -163,7 +163,7 @@ fn add_child_frame_spec_emits_insert_subtree() {
             "height": 50
         }),
     }];
-    let result = apply_validation_fixes(&mut sink, &[], &sf);
+    let result = apply_validation_fixes(&mut sink, &[], &sf, &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1, "expected 1 applied fix");
     assert!(
         result.errors.is_empty(),
@@ -201,7 +201,7 @@ fn add_child_text_spec_emits_insert_subtree_text() {
             "fontSize": 14
         }),
     }];
-    let result = apply_validation_fixes(&mut sink, &[], &sf);
+    let result = apply_validation_fixes(&mut sink, &[], &sf, &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1, "expected text child to be inserted");
     assert!(
         sink.applied.iter().any(|c| matches!(
@@ -224,7 +224,7 @@ fn add_child_missing_parent_is_skipped() {
         index: None,
         spec: json!({ "type": "frame", "name": "X" }),
     }];
-    let result = apply_validation_fixes(&mut sink, &[], &sf);
+    let result = apply_validation_fixes(&mut sink, &[], &sf, &crate::SkippedIconResolver);
     assert_eq!(result.applied, 0);
     assert_eq!(result.errors.len(), 1);
     assert!(
@@ -252,7 +252,7 @@ fn add_child_status_bar_parent_is_protected() {
         index: None,
         spec: json!({ "type": "frame", "name": "Child" }),
     }];
-    let result = apply_validation_fixes(&mut sink, &[], &sf);
+    let result = apply_validation_fixes(&mut sink, &[], &sf, &crate::SkippedIconResolver);
     assert_eq!(
         result.applied, 0,
         "status-bar parent must not accept addChild"
@@ -288,7 +288,7 @@ fn add_child_with_fill_color_builds_fill() {
             "fillColor": "#FF0000"
         }),
     }];
-    let result = apply_validation_fixes(&mut sink, &[], &sf);
+    let result = apply_validation_fixes(&mut sink, &[], &sf, &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1);
     // Verify the inserted node carries a fill — check via state.
     let state = &sink.state;
@@ -331,7 +331,7 @@ fn add_child_path_type_uses_default_icon_size() {
             "name": "star"
         }),
     }];
-    let result = apply_validation_fixes(&mut sink, &[], &sf);
+    let result = apply_validation_fixes(&mut sink, &[], &sf, &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1, "path spec should produce a node");
     // Verify the inserted path node has width=18, height=18 (default icon size).
     let state = &sink.state;
@@ -378,7 +378,7 @@ fn add_child_frame_with_corner_radius() {
             "cornerRadius": 8
         }),
     }];
-    let result = apply_validation_fixes(&mut sink, &[], &sf);
+    let result = apply_validation_fixes(&mut sink, &[], &sf, &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1);
     let state = &sink.state;
     let parent_node =
@@ -449,7 +449,7 @@ fn add_child_calls_auto_fix_parent_layout() {
             "height": 40
         }),
     }];
-    let result = apply_validation_fixes(&mut sink, &[], &sf);
+    let result = apply_validation_fixes(&mut sink, &[], &sf, &crate::SkippedIconResolver);
     // 1 addChild applied (InsertSubtree) + auto_fix applies SetNodeLayoutProp
     assert_eq!(result.applied, 1, "addChild should be applied");
     // auto_fix emits SetNodeLayoutProp commands — verify at least justifyContent.
@@ -481,7 +481,7 @@ fn add_child_rectangle_type_is_built() {
             "fillColor": "#CBD5E1"
         }),
     }];
-    let result = apply_validation_fixes(&mut sink, &[], &sf);
+    let result = apply_validation_fixes(&mut sink, &[], &sf, &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1);
     let state = &sink.state;
     let parent_node =

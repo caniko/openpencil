@@ -170,15 +170,27 @@ pub enum VisionResponse {
     Skipped { reason: Option<String> },
 }
 
-/// Bundle of the three vision-validation trait objects.
-///
-/// Passed once to `Orchestrator::run` and threaded to the post-cleanup hook
-/// in each of the 3 execution paths (sequential / dashboard / concurrent).
-/// All fields are trait-object references — the concrete types live host-side.
-///
-/// Approach (c) from the D1 spec: a bundle struct, passed as a single param,
-/// avoids adding 3 separate fields to the `Orchestrator` struct and keeps the
-/// `run` signature manageable.
+/// How a resolved icon's SVG path should be painted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolvedIconStyle {
+    Stroke,
+    Fill,
+}
+
+/// Geometry and canonical catalog ID for a named icon.
+#[derive(Debug, Clone)]
+pub struct ResolvedIcon {
+    pub d: String,
+    pub icon_id: String,
+    pub style: ResolvedIconStyle,
+}
+
+/// Resolves named icons in structural validation fixes. A miss leaves a placeholder path.
+pub trait IconResolver: Send + Sync {
+    fn resolve(&self, name: &str) -> Option<ResolvedIcon>;
+}
+
+/// Host providers used by post-generation validation.
 pub struct ValidationProviders<'a> {
     /// Pre-validation (pure code checks, no LLM).
     pub pre_validator: &'a dyn PreValidator,
@@ -186,6 +198,8 @@ pub struct ValidationProviders<'a> {
     pub screenshot: &'a dyn ScreenshotProvider,
     /// Vision LLM caller (multimodal round evaluation).
     pub vision: &'a dyn VisionLlmClient,
+    /// Geometry lookup for path insertions proposed by the vision LLM.
+    pub icon_resolver: &'a dyn IconResolver,
     /// System prompt for the vision LLM — resolved by the host from
     /// `op-ai-skills::resolveSkills('validation', '')` (or passed as a
     /// constant from the Rust skill registry).

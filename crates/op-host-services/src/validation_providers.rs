@@ -1,10 +1,9 @@
 //! Real host-side providers for the orchestrator's Class-C vision
 //! validation loop (`op_orchestrator::run_post_generation_validation`).
 //!
-//! These replace the `SkippedScreenshotProvider` / `SkippedVisionLlmClient`
-//! stubs with implementations backed by the live render pipeline and a
-//! real multimodal chat provider — but they are only injected when the
-//! per-request `validation_enabled` flag is ON (see
+//! These providers use the live render pipeline, a multimodal chat provider,
+//! and the icon catalog. They are only injected for enabled vision validation
+//! (see
 //! [`design_session`](crate::design_session) +
 //! [`web_chat_standard`](crate::web_chat_standard)). With the flag OFF
 //! (the default) the stubs are used exactly as before, so the default
@@ -30,15 +29,112 @@
 //! orchestrator's `parse_validation_response` to consume. Reuses the
 //! existing request/SSE plumbing — no hand-rolled HTTP client.
 
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::sync::{Arc, Once};
 
 use op_ai::chat_provider::{
     ChatAttachment, ChatDelta, ChatProvider, ChatRequest, EffortLevel, ThinkingMode,
 };
 use op_editor_core::EditorState;
-use op_orchestrator::{ScreenshotProvider, VisionCallRequest, VisionLlmClient, VisionResponse};
+use op_editor_ui::widgets::icon_catalog::{lookup_icon, set_brand_catalog, IconRenderStyle};
+use op_orchestrator::{
+    IconResolver, ResolvedIcon, ResolvedIconStyle, ScreenshotProvider, VisionCallRequest,
+    VisionLlmClient, VisionResponse,
+};
 
 use crate::export::screenshot::{capture_scene, CaptureSpec};
+
+/// Resolves structural-fix icons through the host's bundled catalog.
+pub struct CatalogIconResolver;
+
+impl IconResolver for CatalogIconResolver {
+    fn resolve(&self, name: &str) -> Option<ResolvedIcon> {
+        let entry = if let Some((collection, name)) = name.split_once(':') {
+            let collection = collection.trim().to_ascii_lowercase();
+            let name = name.trim().to_ascii_lowercase();
+            if collection == "simple-icons" {
+                load_brand_icons();
+            }
+            lookup_icon(&collection, &name)
+        } else {
+            let lookup_plain = |candidate: &str| {
+                lookup_icon("lucide", candidate)
+                    .or_else(|| lookup_icon("feather", candidate))
+                    .or_else(|| {
+                        load_brand_icons();
+                        lookup_icon("simple-icons", candidate)
+                    })
+            };
+            let lookup_with_suffix = |candidate: &str| {
+                lookup_plain(candidate).or_else(|| {
+                    candidate
+                        .strip_suffix("-icon")
+                        .filter(|bare| !bare.is_empty())
+                        .and_then(lookup_plain)
+                })
+            };
+            let name = normalize_plain_icon_name(name.trim());
+            lookup_with_suffix(&name).or_else(|| {
+                let split = insert_letter_digit_hyphens(&name);
+                (split != name.as_ref()).then(|| lookup_with_suffix(&split))?
+            })
+        }?;
+        Some(ResolvedIcon {
+            d: entry.d.clone(),
+            icon_id: format!("{}:{}", entry.collection, entry.name),
+            style: match entry.style {
+                IconRenderStyle::Stroke => ResolvedIconStyle::Stroke,
+                IconRenderStyle::Fill => ResolvedIconStyle::Fill,
+            },
+        })
+    }
+}
+
+fn load_brand_icons() {
+    // The headless host serves this asset but does not install it at startup.
+    static LOAD: Once = Once::new();
+    LOAD.call_once(|| {
+        set_brand_catalog(crate::web_static::ICONIFY_BRANDS_JSON);
+    });
+}
+
+fn normalize_plain_icon_name(name: &str) -> Cow<'_, str> {
+    if !name.contains(|ch: char| ch.is_ascii_uppercase() || ch == '_' || ch.is_whitespace()) {
+        return Cow::Borrowed(name);
+    }
+    let mut normalized = String::with_capacity(name.len());
+    let mut separator = false;
+    let mut previous_is_lower_or_digit = false;
+    for ch in name.chars() {
+        if matches!(ch, '-' | '_') || ch.is_whitespace() {
+            separator = true;
+            previous_is_lower_or_digit = false;
+            continue;
+        }
+        if !normalized.is_empty()
+            && (separator || (previous_is_lower_or_digit && ch.is_ascii_uppercase()))
+        {
+            normalized.push('-');
+        }
+        normalized.push(ch.to_ascii_lowercase());
+        separator = false;
+        previous_is_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+    }
+    Cow::Owned(normalized)
+}
+
+fn insert_letter_digit_hyphens(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 2);
+    let mut prev_is_alpha = false;
+    for ch in name.chars() {
+        if prev_is_alpha && ch.is_ascii_digit() {
+            out.push('-');
+        }
+        out.push(ch);
+        prev_is_alpha = ch.is_ascii_alphabetic();
+    }
+    out
+}
 
 /// Opt-in env flag that selects the REAL vision-validation providers over
 /// the no-op stubs at the host run sites. Defaults OFF (unset) so the
@@ -244,6 +340,37 @@ impl VisionLlmClient for ChatVisionLlmClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_resolver_handles_plain_and_qualified_icons() {
+        for (input, collection, name, style) in [
+            ("home", "lucide", "home", ResolvedIconStyle::Stroke),
+            ("arrow-right", "lucide", "arrow-right", ResolvedIconStyle::Stroke),
+            ("ArrowRight", "lucide", "arrow-right", ResolvedIconStyle::Stroke),
+            ("KeyIcon", "lucide", "key", ResolvedIconStyle::Stroke),
+            ("LockIcon", "lucide", "lock", ResolvedIconStyle::Stroke),
+            ("EyeIcon", "lucide", "eye", ResolvedIconStyle::Stroke),
+            ("rotate3d", "lucide", "rotate-3d", ResolvedIconStyle::Stroke),
+            ("Rotate3dIcon", "lucide", "rotate-3d", ResolvedIconStyle::Stroke),
+            ("Move3dIcon", "lucide", "move-3d", ResolvedIconStyle::Stroke),
+            ("arrow_right", "lucide", "arrow-right", ResolvedIconStyle::Stroke),
+            (" arrow right ", "lucide", "arrow-right", ResolvedIconStyle::Stroke),
+            (" Lucide : HOME ", "lucide", "home", ResolvedIconStyle::Stroke),
+            ("feather:arrow-right", "feather", "arrow-right", ResolvedIconStyle::Stroke),
+            ("simple-icons:github", "simple-icons", "github", ResolvedIconStyle::Fill),
+            ("openai", "simple-icons", "openai", ResolvedIconStyle::Fill),
+        ] {
+            let icon = CatalogIconResolver.resolve(input).expect(input);
+            let entry = lookup_icon(collection, name).expect("catalog fixture");
+            assert_eq!(icon.icon_id, format!("{collection}:{name}"));
+            assert_eq!(icon.d, entry.d);
+            assert!(!icon.d.is_empty());
+            assert_eq!(icon.style, style);
+        }
+        assert!(CatalogIconResolver.resolve("no-such-test-icon").is_none());
+        assert!(CatalogIconResolver.resolve("no-such-collection:home").is_none());
+    }
+
     use op_ai::chat_provider::StopReason;
     use op_editor_core::EditorState;
     use std::sync::Mutex;
@@ -552,13 +679,9 @@ mod tests {
         }
     }
 
-    /// REAL providers + validation_enabled=true → the loop captures a real
-    /// PNG, calls the vision provider, and applies the cornerRadius safe fix
-    /// to the live document. (The vision call only happens because the real
-    /// screenshot returned `Some(png)` — proving the screenshot wiring is
-    /// live, not the stub's `None`.)
+    /// Real providers capture a PNG and apply property and named-icon fixes to the document.
     #[test]
-    fn real_providers_drive_loop_capture_vision_and_apply_fix() {
+    fn real_providers_apply_property_and_catalog_icon_fixes() {
         let mut sink = LiveSink {
             editor: EditorState::from_document(doc_over_threshold()),
         };
@@ -569,7 +692,9 @@ mod tests {
             calls: calls.clone(),
             reply: r#"{"issues":["target corner radius too sharp"],
                        "fixes":[{"nodeId":"target","property":"cornerRadius","value":24}],
-                       "structuralFixes":[],"qualityScore":5}"#
+                       "structuralFixes":[{"action":"addChild","parentId":"target",
+                                          "node":{"type":"path","name":"KeyIcon"}}],
+                       "qualityScore":5}"#
                 .into(),
         });
 
@@ -584,6 +709,7 @@ mod tests {
             &pre_validator,
             &screenshot,
             &vision,
+            &CatalogIconResolver,
             "validator system prompt",
             &request_with_validation(true),
             &mut |p| events.push(p),
@@ -622,6 +748,14 @@ mod tests {
                     "cornerRadius fix must be written to the live document, got {:?}",
                     f.container.corner_radius
                 );
+                let Some(jian_ops_schema::node::PenNode::Path(icon)) =
+                    f.children.as_deref().and_then(|children| children.first())
+                else {
+                    panic!("expected a path inserted under the target frame");
+                };
+                let expected = lookup_icon("lucide", "key").expect("bundled icon");
+                assert_eq!(icon.d.as_deref(), Some(expected.d.as_str()));
+                assert_eq!(icon.icon_id.as_deref(), Some("lucide:key"));
             }
             other => panic!("target is not a frame: {other:?}"),
         }
@@ -657,6 +791,7 @@ mod tests {
             &pre_validator,
             &screenshot,
             &vision,
+            &op_orchestrator::SkippedIconResolver,
             "",
             &request_with_validation(true),
             &mut |p| events.push(p),

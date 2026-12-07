@@ -5,20 +5,8 @@
 //! and the tiny snapshot helpers used by the `addChild` branch of
 //! `apply_validation_fixes`.
 //!
-//! **Icon resolution note:** The TS implementation calls
-//! `lookupIconByName(spec.name)` first (a compile-time bundle of SVG
-//! paths), and falls back to a host HTTP endpoint
-//! (`/api/ai/icon?name=`). Neither path is available in the Rust crate
-//! today:
-//! - `lookupIconByName` lives in the TS web app bundle.
-//! - The HTTP endpoint is a Nitro server route.
-//!
-//! This port uses a **stub icon resolver** that always returns `None`,
-//! so `path`-type nodes are built without a `d` or `iconId` field — a
-//! placeholder that a future `IconResolver` trait can fill in.  The
-//! node is still emitted (width/height/fill defaulting to icon
-//! conventions) so the insertion is not silently dropped.  A `TODO`
-//! marker documents the gap.
+//! Named paths use host-provided icon geometry when available. Missing names
+//! or lookup misses still produce a placeholder path.
 
 use jian_ops_schema::node::path::PathNode;
 use jian_ops_schema::node::PenNode;
@@ -27,6 +15,8 @@ use jian_ops_schema::node::{CornerRadius, FontWeight, PenNodeBase, TextContent, 
 use jian_ops_schema::sizing::SizingBehavior;
 use jian_ops_schema::style::{PenFill, PenStroke, SolidFillBody, StrokeThickness};
 use serde_json::Value;
+
+use crate::types::{IconResolver, ResolvedIconStyle};
 
 // NOTE: `is_valid_hex_color` is private in `validation_fixes.rs` —
 // we duplicate the tiny predicate here to avoid a visibility change.
@@ -103,11 +93,14 @@ fn parse_interactivity(
 /// Faithful port of `buildNodeFromSpec`
 /// (`design-validation-fixes.ts:307-372`).
 ///
-/// The `_index` parameter is accepted for future insertion-order support
-/// but is not used today (see `TODO` in `validation_fixes_apply.rs`).
+/// The insertion index is currently unused; add-child fixes append to the parent.
 ///
 /// Returns `None` when the spec has an unsupported or absent `type` field.
-pub(crate) fn build_node_from_spec(spec: &Value, _index: Option<usize>) -> Option<PenNode> {
+pub(crate) fn build_node_from_spec(
+    spec: &Value,
+    _index: Option<usize>,
+    icon_resolver: &dyn IconResolver,
+) -> Option<PenNode> {
     let obj = spec.as_object()?;
     let node_type = obj.get("type")?.as_str()?;
 
@@ -131,11 +124,7 @@ pub(crate) fn build_node_from_spec(spec: &Value, _index: Option<usize>) -> Optio
             build_container_node(node_type, placeholder_id, name, obj, fill_color)
         }
         "text" => build_text_node(placeholder_id, name, obj, fill_color),
-        "path" => {
-            // TODO: wire a real IconResolver trait when host-side icon lookup
-            // is available (TS uses `lookupIconByName` + `/api/ai/icon?name=`).
-            build_path_node(placeholder_id, name, obj, fill_color)
-        }
+        "path" => build_path_node(placeholder_id, name, obj, fill_color, icon_resolver),
         _ => None,
     }
 }
@@ -365,13 +354,7 @@ fn build_text_node(
 
 // ── Path / icon node builder ──────────────────────────────────────────────────
 
-/// Build a `path`-type node (icon placeholder).
-///
-/// The TS implementation attempts to resolve the icon's SVG `d` string via
-/// `lookupIconByName` and a host `/api/ai/icon?name=` HTTP call.  Neither is
-/// available in this Rust crate today, so `d` and `iconId` are left `None`
-/// (stub / placeholder).  The node IS emitted so the insertion is not silently
-/// dropped — a caller with icon data can mutate `d` after insertion.
+/// Build a named icon path, or a placeholder when the icon cannot be resolved.
 ///
 /// Default dimensions follow TS: `width = 18, height = 18` when not given.
 fn build_path_node(
@@ -379,7 +362,13 @@ fn build_path_node(
     name: Option<String>,
     obj: &serde_json::Map<String, Value>,
     fill_color: Option<String>,
+    icon_resolver: &dyn IconResolver,
 ) -> Option<PenNode> {
+    let icon = name.as_deref().and_then(|name| icon_resolver.resolve(name));
+    let (d, icon_id, style) = match icon {
+        Some(icon) => (Some(icon.d), Some(icon.icon_id), icon.style),
+        None => (None, None, ResolvedIconStyle::Stroke),
+    };
     let base = PenNodeBase {
         id,
         name,
@@ -396,38 +385,35 @@ fn build_path_node(
         .and_then(parse_sizing)
         .or(Some(SizingBehavior::Number(18.0)));
 
-    let color = fill_color
-        .as_deref()
-        .unwrap_or("#64748B") // TS default fallback color for icons
-        .to_string();
-
-    // TODO: resolve icon d-string via an `IconResolver` trait when available.
-    // For now, emit a stub path node with fill but no d/iconId.
-    // TS pattern:
-    //   if (icon.style === 'stroke') { stroke = ...; fill = [] }
-    //   else { fill = [solid(color)] }
-    // Without icon resolution we default to stroke style.
-    let stroke = Some(PenStroke {
-        thickness: StrokeThickness::Uniform(2.0),
-        align: None,
-        join: None,
-        cap: None,
-        dash_pattern: None,
-        dash_offset: None,
-        fill: Some(solid_fill_from_hex(&color)),
-    });
+    let color = fill_color.as_deref().unwrap_or("#64748B");
+    let paint = Some(solid_fill_from_hex(color));
+    let (fill, stroke) = match style {
+        ResolvedIconStyle::Stroke => (
+            Some(Vec::new()),
+            Some(PenStroke {
+                thickness: StrokeThickness::Uniform(2.0),
+                align: None,
+                join: None,
+                cap: None,
+                dash_pattern: None,
+                dash_offset: None,
+                fill: paint,
+            }),
+        ),
+        ResolvedIconStyle::Fill => (paint, None),
+    };
 
     let (state, bindings, events) = parse_interactivity(obj);
 
     Some(PenNode::Path(PathNode {
         base,
-        icon_id: None, // TODO: icon resolver
-        d: None,       // TODO: icon resolver
+        icon_id,
+        d,
         anchors: None,
         closed: None,
         width,
         height,
-        fill: Some(vec![]), // stroke-style: empty fill
+        fill,
         stroke,
         effects: None,
         state,
@@ -508,6 +494,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    use crate::{ResolvedIcon, SkippedIconResolver};
+
     #[test]
     fn frame_spec_carries_events_bindings_state() {
         let spec = json!({
@@ -516,7 +504,7 @@ mod tests {
             "bindings": { "content": "`Count: ${$app.count}`" },
             "events": { "onTap": [ { "set": { "$app.count": "$app.count + 1" } } ] }
         });
-        let node = build_node_from_spec(&spec, None).expect("frame builds");
+        let node = build_node_from_spec(&spec, None, &SkippedIconResolver).expect("frame builds");
         let PenNode::Frame(f) = node else {
             panic!("expected frame")
         };
@@ -531,7 +519,8 @@ mod tests {
             "type": "text", "content": "Count: 0",
             "bindings": { "content": "`Count: ${$app.count}`" }
         });
-        let PenNode::Text(t) = build_node_from_spec(&spec, None).unwrap() else {
+        let PenNode::Text(t) = build_node_from_spec(&spec, None, &SkippedIconResolver).unwrap()
+        else {
             panic!("expected text")
         };
         assert!(t.bindings.is_some());
@@ -541,7 +530,8 @@ mod tests {
     fn node_without_interactivity_yields_none_fields() {
         // No state/bindings/events keys — all three fields must be None (no spurious empties).
         let spec = json!({ "type": "rectangle", "name": "box", "width": 100.0, "height": 50.0 });
-        let PenNode::Rectangle(r) = build_node_from_spec(&spec, None).unwrap() else {
+        let PenNode::Rectangle(r) = build_node_from_spec(&spec, None, &SkippedIconResolver).unwrap()
+        else {
             panic!("expected rectangle")
         };
         assert!(r.state.is_none(), "state must be None when absent");
@@ -556,8 +546,8 @@ mod tests {
             "type": "frame", "name": "card",
             "events": "this is not a valid EventHandlers object"
         });
-        let node =
-            build_node_from_spec(&spec, None).expect("frame still builds despite bad events");
+        let node = build_node_from_spec(&spec, None, &SkippedIconResolver)
+            .expect("frame still builds despite bad events");
         let PenNode::Frame(f) = node else {
             panic!("expected frame")
         };
@@ -570,10 +560,69 @@ mod tests {
             "type": "path", "name": "icon",
             "events": { "onTap": [ { "set": { "$app.selected": "true" } } ] }
         });
-        let PenNode::Path(p) = build_node_from_spec(&spec, None).unwrap() else {
+        let PenNode::Path(p) = build_node_from_spec(&spec, None, &SkippedIconResolver).unwrap()
+        else {
             panic!("expected path")
         };
         assert!(p.events.is_some(), "events must be carried on path nodes");
+    }
+
+    struct TestIcon(ResolvedIconStyle);
+
+    impl IconResolver for TestIcon {
+        fn resolve(&self, name: &str) -> Option<ResolvedIcon> {
+            assert_eq!(name, "test-icon");
+            Some(ResolvedIcon {
+                d: "M0 0 L10 0 L0 10 Z".into(),
+                icon_id: "test:test-icon".into(),
+                style: self.0,
+            })
+        }
+    }
+
+    #[test]
+    fn path_spec_uses_resolved_geometry_and_paint_style() {
+        let spec = json!({"type": "path", "name": "test-icon", "fillColor": "#123456"});
+        for style in [ResolvedIconStyle::Stroke, ResolvedIconStyle::Fill] {
+            let PenNode::Path(path) = build_node_from_spec(&spec, None, &TestIcon(style)).unwrap()
+            else {
+                panic!("expected path");
+            };
+            assert_eq!(path.d.as_deref(), Some("M0 0 L10 0 L0 10 Z"));
+            assert_eq!(path.icon_id.as_deref(), Some("test:test-icon"));
+            let paint = Some(solid_fill_from_hex("#123456"));
+            match style {
+                ResolvedIconStyle::Stroke => {
+                    let stroke = path.stroke.expect("stroke paint");
+                    assert_eq!(stroke.thickness, StrokeThickness::Uniform(2.0));
+                    assert_eq!(stroke.fill, paint);
+                    assert_eq!(path.fill, Some(Vec::new()));
+                }
+                ResolvedIconStyle::Fill => {
+                    assert!(path.stroke.is_none());
+                    assert_eq!(path.fill, paint);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn path_spec_keeps_placeholder_when_name_is_missing_or_unresolved() {
+        let cases: [(_, &dyn IconResolver); 2] = [
+            (json!({"type": "path"}), &TestIcon(ResolvedIconStyle::Fill)),
+            (json!({"type": "path", "name": "unknown"}), &SkippedIconResolver),
+        ];
+        for (spec, resolver) in cases {
+            let PenNode::Path(path) = build_node_from_spec(&spec, None, resolver).unwrap() else {
+                panic!("expected placeholder path");
+            };
+            assert!(path.d.is_none());
+            assert!(path.icon_id.is_none());
+            assert_eq!(path.fill, Some(Vec::new()));
+            let stroke = path.stroke.expect("placeholder stroke");
+            assert_eq!(stroke.thickness, StrokeThickness::Uniform(2.0));
+            assert_eq!(stroke.fill, Some(solid_fill_from_hex("#64748B")));
+        }
     }
 
     #[test]
@@ -582,7 +631,8 @@ mod tests {
             "type": "group", "name": "grp",
             "state": { "open": { "type": "bool", "default": false } }
         });
-        let PenNode::Group(g) = build_node_from_spec(&spec, None).unwrap() else {
+        let PenNode::Group(g) = build_node_from_spec(&spec, None, &SkippedIconResolver).unwrap()
+        else {
             panic!("expected group")
         };
         assert!(g.state.is_some(), "state must be carried on group nodes");

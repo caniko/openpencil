@@ -11,6 +11,7 @@ use op_editor_core::{EditorCommand, LayoutPropValue, NodeId, PenNodeExt};
 
 use super::chart_guard::should_skip_chart_stroke_fix;
 use super::scroll_guard::{is_protected_scroller_region, should_skip_scroller_layout_fix};
+use crate::types::IconResolver;
 use crate::validation_fixes::{is_valid_fix_value, SAFE_FIX_PROPERTIES};
 use crate::validation_fixes_b3::{
     build_node_from_spec, node_type_str, snapshot_justify, snapshot_layout,
@@ -59,14 +60,12 @@ pub(crate) struct ApplyResult {
 ///
 /// Faithful port of `applyValidationFixes` in
 /// `design-validation-fixes.ts:163-301`.
-///
-/// **B3 note:** `addChild` structural fixes are deferred.
-/// `auto_fix_parent_layout_after_add_child` is only called when
-/// `addChild` fixes are processed (B3 will call it from its branch).
+/// Add-child fixes use the host's icon resolver for named paths.
 pub(crate) fn apply_validation_fixes(
     sink: &mut dyn crate::types::DocSink,
     fixes: &[ValidationFix],
     structural_fixes: &[StructuralFix],
+    icon_resolver: &dyn IconResolver,
 ) -> ApplyResult {
     let mut result = ApplyResult::default();
 
@@ -404,7 +403,7 @@ pub(crate) fn apply_validation_fixes(
                 let parent_type_before = node_type_str(&parent_node);
 
                 // Build the node from the spec.
-                let Some(new_node) = build_node_from_spec(spec, *index) else {
+                let Some(new_node) = build_node_from_spec(spec, *index, icon_resolver) else {
                     result.errors.push(format!(
                         "addChild: could not build node for spec {:?}",
                         spec.get("type").and_then(|v| v.as_str()).unwrap_or("?")

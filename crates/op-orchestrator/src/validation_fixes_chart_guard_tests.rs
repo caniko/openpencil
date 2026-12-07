@@ -73,7 +73,7 @@ fn stroke_fixes_skip_chart_marks_but_apply_to_normal_surfaces() {
         },
     ];
 
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
 
     assert_eq!(
         result.applied, 3,
@@ -133,7 +133,7 @@ fn stroke_fix_applies_to_bar_chart_card_surface() {
         value: json!("#E2E8F0"),
     }];
 
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
 
     assert_eq!(
         result.applied, 1,

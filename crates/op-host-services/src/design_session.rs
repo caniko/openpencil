@@ -21,7 +21,7 @@ use op_editor_core::{DocRect, EditorCommand, EditorState, Viewport};
 pub use op_editor_host_core::design::{DesignCmdReq, DesignDelta, DesignSession, RemoteDocSink};
 use op_editor_ui::widgets::TOP_BAR_HEIGHT;
 use op_orchestrator::{
-    AbortFlag, DesignRequest, DocSink, LlmClient, Orchestrator, Progress,
+    AbortFlag, DesignRequest, DocSink, LlmClient, Orchestrator, Progress, SkippedIconResolver,
     SkippedScreenshotProvider, SkippedVisionLlmClient, SpawnAgentResult, SpawnAgentSpec,
     ValidationProviders,
 };
@@ -29,7 +29,7 @@ use op_orchestrator::{
 use crate::chat_runtime::shared_runtime;
 use crate::pre_validator::LintPreValidator;
 use crate::validation_providers::{
-    validation_system_prompt, vision_validation_enabled, ChatVisionLlmClient,
+    validation_system_prompt, vision_validation_enabled, CatalogIconResolver, ChatVisionLlmClient,
     RealScreenshotProvider,
 };
 
@@ -101,18 +101,25 @@ pub fn run_design_worker<L: LlmClient + Send>(
         });
     let stub_screenshot = SkippedScreenshotProvider;
     let stub_vision = SkippedVisionLlmClient;
-    let (screenshot, vision, system_prompt): (
+    let (screenshot, vision, icon_resolver, system_prompt): (
         &dyn op_orchestrator::ScreenshotProvider,
         &dyn op_orchestrator::VisionLlmClient,
+        &dyn op_orchestrator::IconResolver,
         String,
     ) = match &real {
-        Some((shot, vis, prompt)) => (shot, vis, prompt.clone()),
-        None => (&stub_screenshot, &stub_vision, String::new()),
+        Some((shot, vis, prompt)) => (shot, vis, &CatalogIconResolver, prompt.clone()),
+        None => (
+            &stub_screenshot,
+            &stub_vision,
+            &SkippedIconResolver,
+            String::new(),
+        ),
     };
     let providers = ValidationProviders {
         pre_validator: &pre_validator,
         screenshot,
         vision,
+        icon_resolver,
         system_prompt,
     };
     let delta_tx_for_progress = delta_tx.clone();

@@ -1,12 +1,8 @@
 //! Production-visible stub provider implementations for the vision
 //! validation pipeline (S3c) and visual-ref pipeline (S4).
 //!
-//! Hosts use these when the real implementations are not yet wired —
-//! `op-design-lint` integration is pending host wiring, screenshot
-//! capture is awaiting `jian-skia::captureRegion` exposure, and the
-//! multimodal vision LLM client has no Rust crate yet. With these
-//! stubs `run_post_generation_validation` becomes a guaranteed
-//! short-circuit:
+//! Hosts use these to skip optional validation and visual-reference work.
+//! With these stubs, `run_post_generation_validation` short-circuits:
 //!
 //! - `SkippedPreValidator::run_pre_validation_fixes` → zero fixes,
 //!   no side effects.
@@ -14,6 +10,7 @@
 //!   loop exits before any vision round.
 //! - `SkippedVisionLlmClient::validate` → `VisionResponse::Skipped`
 //!   (defensive in case `capture_root_frame` ever returns `Some`).
+//! - `SkippedIconResolver::resolve` → `None` for every icon name.
 //! - `SkippedVisualRefProvider::render_html_to_screenshot` → `None`,
 //!   so the visual-ref pipeline skips immediately to plain orchestration.
 //!
@@ -24,8 +21,8 @@
 //! implementations in piecewise.
 
 use crate::types::{
-    DocSink, PreValidationResult, PreValidator, ScreenshotProvider, VisionCallRequest,
-    VisionLlmClient, VisionResponse, VisualRefProvider,
+    DocSink, IconResolver, PreValidationResult, PreValidator, ResolvedIcon, ScreenshotProvider,
+    VisionCallRequest, VisionLlmClient, VisionResponse, VisualRefProvider,
 };
 use op_editor_core::EditorState;
 
@@ -54,6 +51,15 @@ pub struct SkippedVisionLlmClient;
 impl VisionLlmClient for SkippedVisionLlmClient {
     fn validate(&self, _req: VisionCallRequest) -> VisionResponse {
         VisionResponse::Skipped { reason: None }
+    }
+}
+
+/// Stub `IconResolver` — leaves named paths unresolved.
+pub struct SkippedIconResolver;
+
+impl IconResolver for SkippedIconResolver {
+    fn resolve(&self, _name: &str) -> Option<ResolvedIcon> {
+        None
     }
 }
 

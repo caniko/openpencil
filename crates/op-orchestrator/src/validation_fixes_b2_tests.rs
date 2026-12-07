@@ -85,7 +85,7 @@ fn width_number_fix_emits_update_node() {
         property: "width".to_string(),
         value: json!(100),
     }];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1, "expected 1 applied fix");
     has_cmd(
         &sink,
@@ -111,7 +111,7 @@ fn height_number_fix_emits_update_node() {
         property: "height".to_string(),
         value: json!(48),
     }];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1);
     has_cmd(
         &sink,
@@ -137,7 +137,7 @@ fn fill_color_fix_emits_set_node_fill_hex() {
         property: "fillColor".to_string(),
         value: json!("#FF0000"),
     }];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1);
     has_cmd(
         &sink,
@@ -155,7 +155,7 @@ fn stroke_color_fix_emits_set_node_stroke_hex() {
         property: "strokeColor".to_string(),
         value: json!("#0000FF"),
     }];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1);
     has_cmd(
         &sink,
@@ -173,7 +173,7 @@ fn stroke_width_fix_emits_set_node_stroke_width() {
         property: "strokeWidth".to_string(),
         value: json!(2),
     }];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1);
     has_cmd(
         &sink,
@@ -209,7 +209,7 @@ fn fit_content_to_pixel_guard_refuses_on_multi_child_container() {
         property: "height".to_string(),
         value: json!(60), // trying to convert fit_content → 60px
     }];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     // The fix must be skipped (0 applied, 1 error)
     assert_eq!(
         result.applied, 0,
@@ -253,7 +253,7 @@ fn fit_content_to_pixel_allowed_on_single_child_container() {
         property: "height".to_string(),
         value: json!(60),
     }];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     // Only 1 child → guard does NOT fire → fix is applied.
     assert_eq!(result.applied, 1, "should have applied the fix");
 }
@@ -275,7 +275,7 @@ fn remove_node_status_bar_is_protected() {
     let sf = vec![StructuralFix::RemoveNode {
         node_id: "n1".to_string(),
     }];
-    let result = apply_validation_fixes(&mut sink, &[], &sf);
+    let result = apply_validation_fixes(&mut sink, &[], &sf, &crate::SkippedIconResolver);
     assert_eq!(result.applied, 0, "status-bar must not be removed");
     assert_eq!(
         result.errors.len(),
@@ -302,7 +302,7 @@ fn remove_node_normal_emits_delete_node() {
     let sf = vec![StructuralFix::RemoveNode {
         node_id: "n1".to_string(),
     }];
-    let result = apply_validation_fixes(&mut sink, &[], &sf);
+    let result = apply_validation_fixes(&mut sink, &[], &sf, &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1);
     has_cmd(
         &sink,
@@ -320,7 +320,7 @@ fn fix_for_missing_node_is_skipped() {
         property: "width".to_string(),
         value: json!(100),
     }];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     assert_eq!(result.applied, 0);
     assert_eq!(result.errors.len(), 1);
     assert!(result.errors[0].contains("not found"));
@@ -335,7 +335,7 @@ fn non_whitelisted_property_is_skipped() {
         property: "unknownProp".to_string(),
         value: json!(42),
     }];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     assert_eq!(result.applied, 0);
     assert_eq!(result.errors.len(), 1);
 }
@@ -349,7 +349,7 @@ fn invalid_value_is_skipped() {
         property: "fillColor".to_string(),
         value: json!("not-a-hex-color"),
     }];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     assert_eq!(result.applied, 0);
     assert_eq!(result.errors.len(), 1);
 }
@@ -358,7 +358,7 @@ fn invalid_value_is_skipped() {
 #[test]
 fn empty_fixes_returns_zero() {
     let mut sink = VecDocSink::new();
-    let result = apply_validation_fixes(&mut sink, &[], &[]);
+    let result = apply_validation_fixes(&mut sink, &[], &[], &crate::SkippedIconResolver);
     assert_eq!(result.applied, 0);
     assert!(result.errors.is_empty());
 }
@@ -382,7 +382,7 @@ fn multiple_fixes_applied_in_order() {
             value: json!("#112233"),
         },
     ];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     assert_eq!(result.applied, 2);
     assert!(result.errors.is_empty());
 }
@@ -396,7 +396,7 @@ fn corner_radius_fix_emits_set_corner_radius() {
         property: "cornerRadius".to_string(),
         value: json!(8),
     }];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1);
     has_cmd(
         &sink,
@@ -415,7 +415,7 @@ fn font_size_fix_emits_set_font_size() {
         property: "fontSize".to_string(),
         value: json!(16),
     }];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1);
     has_cmd(
         &sink,
@@ -434,7 +434,7 @@ fn font_weight_fix_emits_set_font_weight() {
         property: "fontWeight".to_string(),
         value: json!(700u64),
     }];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1);
     has_cmd(
         &sink,
@@ -460,7 +460,7 @@ fn width_keyword_fix_emits_layout_prop() {
         property: "width".to_string(),
         value: json!("fit_content"),
     }];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1);
     has_cmd(
         &sink,
@@ -482,7 +482,7 @@ fn align_items_fix_emits_layout_prop() {
         property: "alignItems".to_string(),
         value: json!("center"),
     }];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1);
     has_cmd(
         &sink,
@@ -504,7 +504,7 @@ fn gap_fix_emits_layout_prop() {
         property: "gap".to_string(),
         value: json!(16),
     }];
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
     assert_eq!(result.applied, 1);
     has_cmd(
         &sink,

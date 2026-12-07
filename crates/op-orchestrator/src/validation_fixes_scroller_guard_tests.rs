@@ -107,7 +107,7 @@ fn layout_fixes_skip_intentional_scroller_region_but_apply_elsewhere() {
         },
     ];
 
-    let result = apply_validation_fixes(&mut sink, &fixes, &[]);
+    let result = apply_validation_fixes(&mut sink, &fixes, &[], &crate::SkippedIconResolver);
 
     assert_eq!(result.applied, 2, "only non-layout/style-safe fixes apply");
     assert_eq!(result.errors.len(), 5, "all scroller layout fixes skip");
@@ -160,7 +160,12 @@ fn structural_fixes_skip_intentional_scroller_region_but_apply_elsewhere() {
         },
     ];
 
-    let result = apply_validation_fixes(&mut sink, &[], &structural_fixes);
+    let result = apply_validation_fixes(
+        &mut sink,
+        &[],
+        &structural_fixes,
+        &crate::SkippedIconResolver,
+    );
 
     assert_eq!(
         result.applied, 1,

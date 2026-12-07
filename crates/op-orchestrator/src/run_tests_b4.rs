@@ -22,6 +22,7 @@ fn stub_providers() -> ValidationProviders<'static> {
         pre_validator: &SkippedPreValidator,
         screenshot: &SkippedScreenshotProvider,
         vision: &SkippedVisionLlmClient,
+        icon_resolver: &crate::SkippedIconResolver,
         system_prompt: String::new(),
     }
 }

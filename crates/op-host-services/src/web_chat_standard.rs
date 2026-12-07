@@ -16,8 +16,8 @@ use op_ai::chat_provider::{
 use op_editor_core::chat::MAX_ATTACHMENT_BYTES;
 use op_editor_core::{BuiltinAgentConfig, EditorCommand, EditorState, NodeId};
 use op_orchestrator::{
-    AbortFlag, DesignRequest, DocSink, Orchestrator, Progress, SkippedScreenshotProvider,
-    SkippedVisionLlmClient, ValidationProviders,
+    AbortFlag, DesignRequest, DocSink, Orchestrator, Progress, SkippedIconResolver,
+    SkippedScreenshotProvider, SkippedVisionLlmClient, ValidationProviders,
 };
 use serde_json::Value;
 
@@ -465,23 +465,31 @@ fn stream_new_design_route<W: Write>(
     let real_screenshot = crate::validation_providers::RealScreenshotProvider;
     let real_vision = crate::validation_providers::ChatVisionLlmClient::new(provider_arc.clone())
         .with_model(model.clone());
-    let (screenshot, vision, system_prompt): (
+    let (screenshot, vision, icon_resolver, system_prompt): (
         &dyn op_orchestrator::ScreenshotProvider,
         &dyn op_orchestrator::VisionLlmClient,
+        &dyn op_orchestrator::IconResolver,
         String,
     ) = if use_real_vision {
         (
             &real_screenshot,
             &real_vision,
+            &crate::validation_providers::CatalogIconResolver,
             crate::validation_providers::validation_system_prompt(),
         )
     } else {
-        (&stub_screenshot, &stub_vision, String::new())
+        (
+            &stub_screenshot,
+            &stub_vision,
+            &SkippedIconResolver,
+            String::new(),
+        )
     };
     let providers = ValidationProviders {
         pre_validator: &pre_validator,
         screenshot,
         vision,
+        icon_resolver,
         system_prompt,
     };
     let identity =

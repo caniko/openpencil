@@ -111,7 +111,7 @@ pub use prompt::build_orchestrator_prompt;
 pub use run::Orchestrator;
 pub use spawn_concurrent::{run_spawned_agents_concurrent, SpawnAgentResult, SpawnAgentSpec};
 pub use stub_providers::{
-    SkippedPreValidator, SkippedScreenshotProvider, SkippedVisionLlmClient,
+    SkippedIconResolver, SkippedPreValidator, SkippedScreenshotProvider, SkippedVisionLlmClient,
     SkippedVisualRefProvider,
 };
 pub use types::*;
