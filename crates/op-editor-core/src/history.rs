@@ -18,7 +18,9 @@ use crate::history_snapshot::{SharedComponents, SharedDoc};
 use crate::node_id::NodeId;
 use crate::selection::SelectionState;
 use crate::state::EditorState;
+use crate::EditorCommand;
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 /// Largest number of undo entries kept. Past this the oldest entry is
 /// dropped (`VecDeque::pop_front`) — matches shell-core's cap.
@@ -73,6 +75,8 @@ pub struct EditorSnapshot {
 pub struct History {
     pub past: VecDeque<EditorSnapshot>,
     pub future: VecDeque<EditorSnapshot>,
+    pub(crate) last_batch: Option<(Arc<()>, u64)>,
+    defer_cap_depth: usize,
 }
 
 impl History {
@@ -89,6 +93,74 @@ impl History {
     /// True when there is at least one redo entry.
     pub fn can_redo(&self) -> bool {
         !self.future.is_empty()
+    }
+
+    fn enforce_cap(&mut self) {
+        while self.past.len() > HISTORY_CAP {
+            self.past.pop_front();
+        }
+    }
+}
+
+/// Groups consecutive undoable commands from one producer. Keeping the
+/// batch on the producer lets it be dropped on cancellation without
+/// affecting local edits or another producer's commands.
+#[derive(Default)]
+pub struct UndoBatch {
+    depth: usize,
+    token: Option<Arc<()>>,
+}
+
+impl UndoBatch {
+    pub fn begin(&mut self) {
+        self.depth += 1;
+    }
+
+    pub fn end(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+        if self.depth == 0 {
+            self.token = None;
+        }
+    }
+
+    pub fn apply(&mut self, state: &mut EditorState, cmd: EditorCommand) -> bool {
+        if self.depth == 0 || matches!(cmd, EditorCommand::Undo | EditorCommand::Redo) {
+            return state.apply(cmd);
+        }
+
+        let past_len = state.history.past.len();
+        let revision = state.revision;
+        let continues_before = self.token.as_ref().is_some_and(|token| {
+            state
+                .history
+                .last_batch
+                .as_ref()
+                .is_some_and(|(last, rev)| Arc::ptr_eq(last, token) && *rev == revision)
+        });
+        let pre_if_needed = (!continues_before).then(|| state.snapshot_for_history());
+        // Let the command own validation, rollback, and revision updates.
+        // Delay eviction so coalescing cannot cost an older undo entry.
+        state.with_deferred_cap(|state| {
+            let applied = state.apply(cmd);
+            let history = &mut state.history;
+            if history.past.len() > past_len {
+                let token = self.token.get_or_insert_with(|| Arc::new(()));
+                history
+                    .past
+                    .truncate(past_len + usize::from(!continues_before));
+                history.last_batch = Some((Arc::clone(token), state.revision));
+            } else if state.revision != revision {
+                let token = self.token.get_or_insert_with(|| Arc::new(()));
+                if !continues_before {
+                    if let Some(pre) = pre_if_needed {
+                        history.past.push_back(pre);
+                        history.future.clear();
+                    }
+                }
+                history.last_batch = Some((Arc::clone(token), state.revision));
+            }
+            applied
+        })
     }
 }
 
@@ -132,11 +204,27 @@ impl EditorState {
     }
 
     /// Push a snapshot onto the undo stack, clear redo, and enforce the cap.
+    pub(crate) fn with_deferred_cap<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        struct Guard<'a>(&'a mut EditorState);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.history.defer_cap_depth = self.0.history.defer_cap_depth.saturating_sub(1);
+                if self.0.history.defer_cap_depth == 0 {
+                    self.0.history.enforce_cap();
+                }
+            }
+        }
+        self.history.defer_cap_depth += 1;
+        let guard = Guard(self);
+        f(guard.0)
+    }
+
     pub fn history_push_past(&mut self, snapshot: EditorSnapshot) {
         self.history_push_count = self.history_push_count.saturating_add(1);
         self.history.past.push_back(snapshot);
-        if self.history.past.len() > HISTORY_CAP {
-            self.history.past.pop_front();
+        if self.history.defer_cap_depth == 0 {
+            self.history.enforce_cap();
+            self.history.last_batch = None;
         }
         self.history.future.clear();
         self.mark_document_changed();
@@ -166,6 +254,7 @@ impl EditorState {
         let Some(previous) = self.history.past.pop_back() else {
             return false;
         };
+        self.history.last_batch = None;
         let current = self.snapshot_for_history_with_anchor(Some(&previous));
         self.history.future.push_back(current);
         self.restore(previous);
@@ -177,6 +266,7 @@ impl EditorState {
         let Some(next) = self.history.future.pop_back() else {
             return false;
         };
+        self.history.last_batch = None;
         let current = self.snapshot_for_history_with_anchor(Some(&next));
         self.history.past.push_back(current);
         self.restore(next);
@@ -193,5 +283,279 @@ mod tests {
         let h = History::new();
         assert!(!h.can_undo());
         assert!(!h.can_redo());
+    }
+
+    fn insert(name: &str, page_id: Option<String>) -> EditorCommand {
+        EditorCommand::InsertSubtree {
+            nodes: vec![serde_json::from_value(serde_json::json!({
+                "type": "rectangle", "id": "rect", "name": name, "width": 10, "height": 10,
+            }))
+            .unwrap()],
+            parent_id: NodeId::NONE,
+            page_id,
+        }
+    }
+
+    #[test]
+    fn nested_and_failed_commands_keep_one_batch_without_evicting_older_undo() {
+        let mut state = EditorState::new();
+        for i in 0..HISTORY_CAP - 1 {
+            assert!(state.apply(insert(&i.to_string(), None)));
+        }
+        let before = state.doc.clone();
+        let mut batch = UndoBatch::default();
+        batch.begin();
+        assert!(batch.apply(&mut state, insert("first", None)));
+        batch.begin();
+        assert!(!batch.apply(
+            &mut state,
+            EditorCommand::Batch {
+                commands: vec![
+                    insert("rolled back", None),
+                    insert("invalid page", Some("missing".into())),
+                ],
+            },
+        ));
+        assert!(batch.apply(&mut state, insert("second", None)));
+        batch.end();
+        assert!(batch.apply(&mut state, insert("third", None)));
+        batch.end();
+
+        assert_eq!(state.active_children().len(), HISTORY_CAP + 2);
+        let after = state.doc.clone();
+        assert!(state.undo());
+        assert_eq!(state.doc, before);
+        assert!(state.redo());
+        assert_eq!(state.doc, after);
+        for _ in 0..HISTORY_CAP {
+            assert!(state.undo());
+        }
+        assert!(state.active_children().is_empty());
+        assert!(!state.undo());
+    }
+
+    #[test]
+    fn empty_batch_preserves_redo_and_interleaved_edits_break_the_batch() {
+        let mut state = EditorState::new();
+        assert!(state.apply(insert("standalone", None)));
+        assert!(state.undo());
+        let mut batch = UndoBatch::default();
+        batch.end();
+        batch.begin();
+        batch.end();
+        assert!(state.redo());
+
+        batch.begin();
+        assert!(batch.apply(&mut state, insert("before local edit", None)));
+        assert!(state.apply(insert("local edit", None)));
+        assert!(batch.apply(&mut state, insert("after local edit", None)));
+        drop(batch);
+        assert!(state.apply(insert("after cancellation", None)));
+        for len in (0..5).rev() {
+            assert!(state.undo());
+            assert_eq!(state.active_children().len(), len);
+        }
+    }
+
+    #[test]
+    fn batch_groups_theme_preset_app_state_and_survives_interleaved_rollback() {
+        use jian_ops_schema::state::{PrimitiveType, StateEntry, StateType};
+        use std::collections::BTreeMap;
+
+        let counter_state = || {
+            BTreeMap::from([(
+                "counter".to_string(),
+                StateEntry {
+                    kind: StateType::Primitive(PrimitiveType::Int),
+                    default: Some(serde_json::json!(0)),
+                    description: None,
+                    persist: None,
+                },
+            )])
+        };
+
+        for preseed_app_state in [false, true] {
+            let mut state = EditorState::new();
+            if preseed_app_state {
+                state.doc.state = Some(counter_state());
+            }
+            let before = state.doc.clone();
+            let mut batch = UndoBatch::default();
+            batch.begin();
+            assert!(batch.apply(
+                &mut state,
+                EditorCommand::MergeThemePreset {
+                    variables: BTreeMap::new(),
+                    themes: BTreeMap::from([("mode".to_string(), vec!["light".to_string()])]),
+                },
+            ));
+            assert!(batch.apply(&mut state, insert("first", None)));
+            assert!(batch.apply(
+                &mut state,
+                EditorCommand::MergeAppState {
+                    plan_idx: 0,
+                    state: counter_state(),
+                },
+            ));
+            assert!(!state.apply(EditorCommand::Batch {
+                commands: vec![
+                    insert("roll back", None),
+                    insert("reject", Some("missing".into())),
+                ],
+            }));
+            assert!(batch.apply(&mut state, insert("second", None)));
+            batch.end();
+
+            let after = state.doc.clone();
+            assert!(state.undo());
+            assert_eq!(state.doc, before);
+            assert!(!state.history.can_undo());
+            assert!(state.redo());
+            assert_eq!(state.doc, after);
+        }
+    }
+
+    #[test]
+    fn full_cap_interleaved_rollback_preserves_batch_and_oldest_undo() {
+        let mut state = EditorState::new();
+        for i in 0..HISTORY_CAP - 1 {
+            assert!(state.apply(insert(&i.to_string(), None)));
+        }
+        let before = state.doc.clone();
+        let mut batch = UndoBatch::default();
+        batch.begin();
+        assert!(batch.apply(&mut state, insert("first", None)));
+        assert_eq!(state.history.past.len(), HISTORY_CAP);
+        assert!(!state.apply(EditorCommand::Batch {
+            commands: vec![
+                insert("roll back", None),
+                insert("reject", Some("missing".into())),
+            ],
+        }));
+        assert_eq!(state.history.past.len(), HISTORY_CAP);
+        assert!(batch.apply(&mut state, insert("second", None)));
+        batch.end();
+
+        let after = state.doc.clone();
+        assert!(state.undo());
+        assert_eq!(state.doc, before);
+        assert!(state.redo());
+        assert_eq!(state.doc, after);
+        for _ in 0..HISTORY_CAP {
+            assert!(state.undo());
+        }
+        assert!(state.active_children().is_empty());
+        assert!(!state.undo());
+    }
+
+    #[test]
+    fn batch_groups_design_md_and_revision_only_edits_across_undo_redo() {
+        use crate::pen_node_ext::PenNodeExt;
+        use std::collections::BTreeMap;
+
+        let mut state = EditorState::new();
+        let before = state.doc.clone();
+        let mut batch = UndoBatch::default();
+        batch.begin();
+        assert!(batch.apply(
+            &mut state,
+            EditorCommand::SetDesignMd {
+                spec: Box::new(crate::design_md::parse_design_md("# Test")),
+            },
+        ));
+        assert!(batch.apply(&mut state, insert("first", None)));
+        let first_id = state.active_children()[0].id_str().to_string();
+        // Revision-only mutation (no direct history_push_past) between
+        // history-pushing commands must not split the batch.
+        assert!(batch.apply(
+            &mut state,
+            EditorCommand::SetThemes {
+                themes: BTreeMap::from([("mode".to_string(), vec!["dark".to_string()])]),
+                replace: false,
+            },
+        ));
+        assert!(batch.apply(&mut state, insert("second", None)));
+        assert!(batch.apply(
+            &mut state,
+            EditorCommand::DeleteNode {
+                node_id: NodeId::new(first_id),
+                page_id: None,
+            },
+        ));
+        batch.end();
+
+        let after = state.doc.clone();
+        assert_eq!(state.active_children().len(), 1);
+        assert!(state.undo());
+        assert_eq!(state.doc, before);
+        assert!(!state.history.can_undo());
+        assert!(state.redo());
+        assert_eq!(state.doc, after);
+    }
+
+    #[test]
+    fn noop_merge_app_state_batch_preserves_redo_and_clean_state() {
+        use jian_ops_schema::state::{PrimitiveType, StateEntry, StateType};
+        use std::collections::BTreeMap;
+
+        let mut state = EditorState::new();
+        assert!(state.apply(insert("seed", None)));
+        assert!(state.undo());
+        state.doc.state = Some(BTreeMap::from([(
+            "owned".to_string(),
+            StateEntry {
+                kind: StateType::Primitive(PrimitiveType::Int),
+                default: Some(serde_json::json!(1)),
+                description: None,
+                persist: None,
+            },
+        )]));
+        state.mark_saved_revision();
+        let rev_before = state.document_revision();
+        assert!(state.history.can_redo());
+
+        for incoming in [
+            BTreeMap::new(),
+            BTreeMap::from([(
+                "owned".to_string(),
+                StateEntry {
+                    kind: StateType::Primitive(PrimitiveType::Int),
+                    default: Some(serde_json::json!(99)),
+                    description: None,
+                    persist: None,
+                },
+            )]),
+        ] {
+            assert!(state.apply(EditorCommand::Batch {
+                commands: vec![EditorCommand::MergeAppState {
+                    plan_idx: 0,
+                    state: incoming,
+                }],
+            }));
+            assert!(!state.is_dirty());
+            assert_eq!(state.document_revision(), rev_before);
+            assert!(!state.history.can_undo());
+            assert!(state.history.can_redo());
+        }
+    }
+
+    #[test]
+    fn deferred_cap_guard_enforces_cap_on_panic_unwind() {
+        let mut state = EditorState::new();
+        for i in 0..HISTORY_CAP {
+            assert!(state.apply(insert(&i.to_string(), None)));
+        }
+        assert_eq!(state.history.past.len(), HISTORY_CAP);
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            state.with_deferred_cap(|state| {
+                assert!(state.apply(insert("over-cap", None)));
+                assert_eq!(state.history.past.len(), HISTORY_CAP + 1);
+                panic!("simulated unwind");
+            });
+        }));
+        assert!(result.is_err());
+        assert_eq!(state.history.defer_cap_depth, 0);
+        assert_eq!(state.history.past.len(), HISTORY_CAP);
     }
 }

@@ -2,6 +2,7 @@
 
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 
+use op_editor_core::history::UndoBatch;
 use op_editor_core::{EditorCommand, EditorState};
 use op_orchestrator::{DocSink, OrchestratorError, Progress, RunSummary};
 
@@ -9,6 +10,7 @@ use op_orchestrator::{DocSink, OrchestratorError, Progress, RunSummary};
 pub struct DesignSession {
     delta_rx: Receiver<DesignDelta>,
     cmd_rx: Receiver<DesignCmdReq>,
+    undo_batch: UndoBatch,
     finished: bool,
     indicator_epoch: u64,
 }
@@ -45,6 +47,17 @@ pub enum DesignCmdOp {
     EndUndoBatch,
 }
 
+impl DesignCmdOp {
+    pub fn apply_to(self, state: &mut EditorState, batch: &mut UndoBatch) -> bool {
+        match self {
+            Self::Apply(cmd) => return batch.apply(state, cmd),
+            Self::BeginUndoBatch => batch.begin(),
+            Self::EndUndoBatch => batch.end(),
+        }
+        true
+    }
+}
+
 /// UI's reply to one [`DesignCmdReq`].
 pub struct DesignCmdAck {
     pub applied: bool,
@@ -71,6 +84,7 @@ impl DesignSession {
         Self {
             delta_rx,
             cmd_rx,
+            undo_batch: UndoBatch::default(),
             finished: false,
             indicator_epoch,
         }
@@ -109,6 +123,10 @@ impl DesignSession {
             out.push(req);
         }
         out
+    }
+
+    pub fn apply_op(&mut self, state: &mut EditorState, op: DesignCmdOp) -> bool {
+        op.apply_to(state, &mut self.undo_batch)
     }
 }
 

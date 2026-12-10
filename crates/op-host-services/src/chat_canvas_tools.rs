@@ -216,10 +216,7 @@ fn error_result(message: String) -> ChatToolResult {
 /// through MCP tool validation before applying commands. Returns
 /// `(applied_count, mutated)`.
 ///
-/// Documented divergence: TS wraps the loop in one history batch;
-/// here every node is its own undo step — the same granularity the
-/// Rust design pipeline has until host batch mode lands
-/// (design_session.rs `BeginUndoBatch` TODO).
+/// TS wraps the loop in one history batch; here each node is its own undo step.
 pub fn apply_design_modification(
     state: &mut EditorState,
     nodes: &[DesignModificationOp],

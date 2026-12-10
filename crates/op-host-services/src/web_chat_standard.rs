@@ -14,6 +14,7 @@ use op_ai::chat_provider::{
     ChatAttachment, ChatDelta, ChatHistoryRole, ChatProvider, ChatRequest, StopReason,
 };
 use op_editor_core::chat::MAX_ATTACHMENT_BYTES;
+use op_editor_core::history::UndoBatch;
 use op_editor_core::{BuiltinAgentConfig, EditorCommand, EditorState, NodeId};
 use op_orchestrator::{
     AbortFlag, DesignRequest, DocSink, Orchestrator, Progress, SkippedIconResolver,
@@ -551,11 +552,17 @@ struct WebDesignDocSink<'a> {
     state: &'a Mutex<WebCanvasState>,
     hub: &'a SseHub,
     mirror: EditorState,
+    undo_batch: UndoBatch,
 }
 
 impl<'a> WebDesignDocSink<'a> {
     fn new(state: &'a Mutex<WebCanvasState>, hub: &'a SseHub, mirror: EditorState) -> Self {
-        Self { state, hub, mirror }
+        Self {
+            state,
+            hub,
+            mirror,
+            undo_batch: UndoBatch::default(),
+        }
     }
 }
 
@@ -567,7 +574,7 @@ impl DocSink for WebDesignDocSink<'_> {
     fn apply(&mut self, cmd: EditorCommand) -> bool {
         let (applied, version, snapshot) = {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let applied = guard.editor.apply(cmd);
+            let applied = self.undo_batch.apply(&mut guard.editor, cmd);
             let version = if applied {
                 crate::design_session::fit_design_viewport_to_content(
                     &mut guard.editor,
@@ -588,9 +595,13 @@ impl DocSink for WebDesignDocSink<'_> {
         applied
     }
 
-    fn begin_undo_batch(&mut self) {}
+    fn begin_undo_batch(&mut self) {
+        self.undo_batch.begin();
+    }
 
-    fn end_undo_batch(&mut self) {}
+    fn end_undo_batch(&mut self) {
+        self.undo_batch.end();
+    }
 }
 
 fn write_delta_event<W: Write>(out: &mut W, text: &str) -> std::io::Result<()> {

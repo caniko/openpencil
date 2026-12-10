@@ -43,20 +43,12 @@ pub fn pump_commands(
     let state = host.editor_state_mut();
     let mut any_applied = false;
     for req in reqs {
-        let applied = match req.op {
-            DesignCmdOp::Apply(cmd) => {
-                let applied = state.apply(cmd);
-                if applied {
-                    fit_design_viewport_to_content(state, viewport_width, viewport_height);
-                }
-                applied
-            }
-            // TODO(host): wire into op-editor-core history batch mode
-            // once available. Today undo-batch boundaries are no-ops so
-            // each `EditorCommand::InsertSubtree` is its own undo step —
-            // functionally correct, just finer-grained than ideal.
-            DesignCmdOp::BeginUndoBatch | DesignCmdOp::EndUndoBatch => true,
-        };
+        let is_edit = matches!(&req.op, DesignCmdOp::Apply(_));
+        let applied = session.apply_op(state, req.op);
+        if is_edit && applied {
+            fit_design_viewport_to_content(state, viewport_width, viewport_height);
+            any_applied = true;
+        }
         let snapshot = state.clone();
         let ack = DesignCmdAck {
             applied,
@@ -65,9 +57,6 @@ pub fn pump_commands(
         // If the ack fails to send, the worker already dropped its
         // receiver (e.g. turn aborted) — nothing to do here.
         let _ = req.ack.send(ack);
-        if applied {
-            any_applied = true;
-        }
     }
     if any_applied {
         host.mark_editor_state_dirty();

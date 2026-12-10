@@ -265,6 +265,46 @@ fn pump_commands_refits_viewport_after_design_insert() {
 }
 
 #[test]
+fn pump_commands_keeps_undo_batch_across_frames() {
+    let (_delta_tx, delta_rx) = mpsc::channel();
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let mut current = Some(DesignSession::from_channels(delta_rx, cmd_rx));
+    let mut host = WidgetHostNative::new();
+    host.editor_state_mut()
+        .replace_document(EditorState::new().doc);
+    let before = host.editor_state().doc.clone();
+    let insert = || {
+        DesignCmdOp::Apply(EditorCommand::InsertSubtree {
+            nodes: vec![serde_json::from_str(r#"{"type":"rectangle","id":"rect"}"#).unwrap()],
+            parent_id: op_editor_core::NodeId::NONE,
+            page_id: None,
+        })
+    };
+    for (op, is_edit) in [
+        (DesignCmdOp::BeginUndoBatch, false),
+        (insert(), true),
+        (insert(), true),
+        (DesignCmdOp::EndUndoBatch, false),
+    ] {
+        let (ack, reply) = mpsc::sync_channel(1);
+        cmd_tx.send(DesignCmdReq { op, ack }).unwrap();
+        assert_eq!(
+            pump_commands(&mut host, &mut current, 1440.0, 900.0),
+            is_edit
+        );
+        assert!(reply.recv_timeout(Duration::from_secs(1)).unwrap().applied);
+    }
+
+    let state = host.editor_state_mut();
+    let after = state.doc.clone();
+    assert_eq!(after.children.len(), before.children.len() + 2);
+    assert!(state.undo());
+    assert_eq!(state.doc, before);
+    assert!(state.redo());
+    assert_eq!(state.doc, after);
+}
+
+#[test]
 fn fit_design_viewport_uses_resolved_layout_for_fit_content_root() {
     let mut state = EditorState::new();
     state.doc.children = vec![mobile_fit_content_root()];

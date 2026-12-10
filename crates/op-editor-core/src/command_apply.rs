@@ -592,10 +592,21 @@ impl EditorState {
             }
             EditorCommand::SetThemes { themes, replace } => self.set_themes_bulk(themes, replace),
             EditorCommand::MergeThemePreset { variables, themes } => {
-                self.set_variables_bulk(variables, false) && self.set_themes_bulk(themes, false)
+                if variables.is_empty() && themes.is_empty() {
+                    return true;
+                }
+                let snap = self.snapshot_for_history();
+                let changed = (variables.is_empty() || self.set_variables_bulk(variables, false))
+                    && (themes.is_empty() || self.set_themes_bulk(themes, false));
+                if changed {
+                    self.history_push_past(snap);
+                }
+                changed
             }
             EditorCommand::SetDesignMd { spec } => {
+                let snap = self.snapshot_for_history();
                 self.doc.design_md = Some(*spec);
+                self.history_push_past(snap);
                 true
             }
             EditorCommand::UpsertComponent {
@@ -899,9 +910,9 @@ impl EditorState {
                 parent_ids,
                 replacements,
             } => self.cmd_replace_all_matching_properties(&page_id, &parent_ids, &replacements),
-            EditorCommand::Batch { commands } => self.cmd_batch(commands),
+            EditorCommand::Batch { commands } => return self.cmd_batch(commands),
             EditorCommand::MergeAppState { plan_idx, state } => {
-                self.merge_app_state(plan_idx, state)
+                return self.merge_app_state(plan_idx, state);
             }
             // `promote_legacy_widgets` owns its history snapshot — it
             // pushes onto the undo stack only when at least one frame is
@@ -962,21 +973,28 @@ impl EditorState {
             // nothing to write into it.
             return true;
         }
-        let root = self
-            .doc
-            .state
-            .get_or_insert_with(std::collections::BTreeMap::new);
+        let snap = self.snapshot_for_history();
+        let mut mutated = false;
         for (key, entry) in incoming {
             match self.app_state_owner.entry(key.clone()) {
                 std::collections::btree_map::Entry::Vacant(slot) => {
                     // Pre-existing doc-root key: owned by the file, skip.
                     // Not a failure — the file's value is authoritative
                     // and is left untouched.
-                    if root.contains_key(&key) {
+                    if self
+                        .doc
+                        .state
+                        .as_ref()
+                        .is_some_and(|root| root.contains_key(&key))
+                    {
                         continue;
                     }
-                    root.insert(key, entry);
+                    self.doc
+                        .state
+                        .get_or_insert_with(std::collections::BTreeMap::new)
+                        .insert(key, entry);
                     slot.insert(plan_idx);
+                    mutated = true;
                 }
                 std::collections::btree_map::Entry::Occupied(mut slot) => {
                     // Generation-added key: lower plan_idx wins. Losing
@@ -990,11 +1008,18 @@ impl EditorState {
                             losing_plan_idx = *slot.get(),
                             "MergeAppState key conflict — lower plan_idx wins"
                         );
-                        root.insert(key, entry);
+                        self.doc
+                            .state
+                            .get_or_insert_with(std::collections::BTreeMap::new)
+                            .insert(key, entry);
                         slot.insert(plan_idx);
+                        mutated = true;
                     }
                 }
             }
+        }
+        if mutated {
+            self.history_push_past(snap);
         }
         true
     }

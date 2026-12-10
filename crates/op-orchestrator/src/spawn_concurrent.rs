@@ -262,6 +262,7 @@ pub async fn run_spawned_agents_concurrent(
     // returns to the model names the nodes that actually exist.
     worker_results.sort_by_key(|(idx, _, _)| *idx);
     let mut results: Vec<SpawnAgentResult> = Vec::with_capacity(worker_results.len());
+    sink.begin_undo_batch();
     for (_, mut buffer, outcome) in worker_results {
         let mut inserted_root_ids: Vec<String> = Vec::new();
         for cmd in buffer.commands.drain(..) {
@@ -292,6 +293,7 @@ pub async fn run_spawned_agents_concurrent(
         }
         results.push(result);
     }
+    sink.end_undo_batch();
 
     results
 }

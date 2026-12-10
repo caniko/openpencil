@@ -34,7 +34,6 @@
 //! undo of its sub-commands would.
 
 use crate::command::EditorCommand;
-use crate::command_apply::command_marks_document_dirty;
 use crate::EditorState;
 
 /// `true` when every piece of editor state `cmd` primarily mutates is
@@ -153,40 +152,72 @@ impl EditorState {
         if !commands.iter().all(batchable) {
             return false;
         }
-        let marks_document_dirty = commands.iter().any(command_marks_document_dirty);
         let pre = self.snapshot_for_history();
         let past_len = self.history.past.len();
-        // Sub-command history pushes clear the redo stack; park it so a
-        // rolled-back batch restores redo intact. O(1) move, no clone.
+        // Sub-command history pushes clear the redo stack and batch marker;
+        // park both so a rolled-back or no-op batch restores history intact.
         let saved_future = std::mem::take(&mut self.history.future);
-        for cmd in commands {
-            if !self.apply(cmd) {
-                // Restore the pre-batch history bookkeeping first (this
-                // is batch-specific — a plain restore does not touch the
-                // undo/redo stacks): drop any sub-command undo entries
-                // and hand the parked redo stack back intact.
-                self.history.past.truncate(past_len);
-                self.history.future = saved_future;
-                // Then route the document / selection / page / component
-                // / app-state-owner / revision restore through the same
-                // materializing path undo/redo use. `restore` rebuilds
-                // the owned doc from the shared snapshot and re-syncs the
-                // dirty flag. Ownership rolls back with doc.state — a
-                // stale entry would mark a key generation-owned that the
-                // restored document no longer carries, silently skipping
-                // later merges of that key.
-                self.restore(pre);
-                return false;
+        let saved_last_batch = self.history.last_batch.clone();
+        struct BatchRollback<'a> {
+            state: &'a mut EditorState,
+            pre: Option<crate::history::EditorSnapshot>,
+            past_len: usize,
+            saved_future: Option<std::collections::VecDeque<crate::history::EditorSnapshot>>,
+            saved_last_batch: Option<(std::sync::Arc<()>, u64)>,
+        }
+        impl Drop for BatchRollback<'_> {
+            fn drop(&mut self) {
+                if let Some(pre) = self.pre.take() {
+                    // Restore the pre-batch history bookkeeping first (this
+                    // is batch-specific — a plain restore does not touch the
+                    // undo/redo stacks): drop any sub-command undo entries
+                    // and hand the parked redo stack and batch marker back intact.
+                    self.state.history.past.truncate(self.past_len);
+                    if let Some(future) = self.saved_future.take() {
+                        self.state.history.future = future;
+                    }
+                    self.state.history.last_batch = self.saved_last_batch.take();
+                    // Then route the document / selection / page / component
+                    // / app-state-owner / revision restore through the same
+                    // materializing path undo/redo use.
+                    self.state.restore(pre);
+                }
             }
         }
-        // Collapse any per-sub-command history entries into one batch
-        // entry, so a GUI undo reverts the whole program at once. The
-        // push also clears redo — standard semantics for a new edit.
-        self.history.past.truncate(past_len);
-        if marks_document_dirty {
+        let outcome = self.with_deferred_cap(|state| {
+            let mut tx = BatchRollback {
+                state,
+                pre: Some(pre),
+                past_len,
+                saved_future: Some(saved_future),
+                saved_last_batch,
+            };
+            for cmd in commands {
+                if !tx.state.apply(cmd) {
+                    return None;
+                }
+            }
+            let pre = tx.pre.take().expect("batch snapshot present");
+            let saved_future = tx.saved_future.take().expect("saved future present");
+            let saved_last_batch = tx.saved_last_batch.take();
+            let mutated =
+                tx.state.revision != pre.revision || tx.state.history.past.len() > past_len;
+            tx.state.history.past.truncate(past_len);
+            Some((pre, saved_future, saved_last_batch, mutated))
+        });
+        let Some((pre, saved_future, saved_last_batch, mutated)) = outcome else {
+            return false;
+        };
+        if mutated {
+            // Collapse any per-sub-command history entries into one batch
+            // entry, so a GUI undo reverts the whole program at once. The
+            // push also clears redo — standard semantics for a new edit.
             self.revision = pre.revision;
             self.sync_dirty_flag();
             self.history_push_past(pre);
+        } else {
+            self.history.future = saved_future;
+            self.history.last_batch = saved_last_batch;
         }
         true
     }

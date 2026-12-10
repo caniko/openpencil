@@ -128,8 +128,9 @@ pub fn run_design_worker<L: LlmClient + Send>(
     };
     let summary = shared_runtime().block_on(async {
         let mut request = request;
+        sink.begin_undo_batch();
         maybe_generate_design_md_for_follow_on_screen(&llm, &mut request, &mut sink, &abort).await;
-        Orchestrator::new()
+        let result = Orchestrator::new()
             .with_indicator_epoch(indicator_epoch)
             .run(
                 request,
@@ -139,7 +140,9 @@ pub fn run_design_worker<L: LlmClient + Send>(
                 &abort,
                 &providers,
             )
-            .await
+            .await;
+        sink.end_undo_batch();
+        result
     });
     let _ = delta_tx.send(DesignDelta::Done(summary));
 }
@@ -343,6 +346,7 @@ pub fn design_canvas_size(
 mod spawn_worker_tests {
     use super::*;
     use futures::stream::BoxStream;
+    use op_editor_core::history::UndoBatch;
     use op_editor_host_core::design::{DesignCmdAck, DesignCmdOp};
     use op_orchestrator::{CallRequest, LlmChunk, LlmError};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -449,20 +453,19 @@ mod spawn_worker_tests {
         // UI side: a live EditorState that applies each forwarded command and
         // acks with a fresh snapshot (mirrors `pump_commands`).
         let mut state = EditorState::new();
+        let mut batch = UndoBatch::default();
         let mut insert_subtree_count = 0usize;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             match cmd_rx.recv_timeout(Duration::from_millis(200)) {
                 Ok(req) => {
-                    let applied = match req.op {
-                        DesignCmdOp::Apply(cmd) => {
-                            if matches!(cmd, EditorCommand::InsertSubtree { .. }) {
-                                insert_subtree_count += 1;
-                            }
-                            state.apply(cmd)
-                        }
-                        DesignCmdOp::BeginUndoBatch | DesignCmdOp::EndUndoBatch => true,
-                    };
+                    if matches!(
+                        &req.op,
+                        DesignCmdOp::Apply(EditorCommand::InsertSubtree { .. })
+                    ) {
+                        insert_subtree_count += 1;
+                    }
+                    let applied = req.op.apply_to(&mut state, &mut batch);
                     let _ = req.ack.send(DesignCmdAck {
                         applied,
                         new_state: state.clone(),
@@ -491,6 +494,12 @@ mod spawn_worker_tests {
         );
         // The live document now carries three inserted roots.
         assert_eq!(state.active_children().len(), 3);
+        let generated = state.doc.clone();
+        assert!(state.undo());
+        assert!(state.active_children().is_empty());
+        assert!(!state.undo());
+        assert!(state.redo());
+        assert_eq!(state.doc, generated);
         // The structured results name what each agent created.
         let results = results_slot.lock().unwrap().take().expect("results set");
         assert_eq!(results.len(), 3);

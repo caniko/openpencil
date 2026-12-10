@@ -570,7 +570,6 @@ impl Orchestrator {
             finalize_design(sink, &plan, &[&root_id]);
         }
         on_progress(Progress::CleanupDone);
-        sink.end_undo_batch();
 
         // -- 阶段 5:视觉校验 (S3c D1) — 在 cleanup 后、返回 RunSummary 前 --
         // Port of `orchestrator.ts:1247-1292`.
@@ -588,6 +587,7 @@ impl Orchestrator {
                 abort,
             );
         }
+        sink.end_undo_batch();
 
         let total_nodes = outcomes.iter().map(|o| o.node_count).sum();
         Ok(RunSummary {
